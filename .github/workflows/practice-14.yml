@@ -1,0 +1,78 @@
+name: ПР14 — качество и Docker Compose
+
+on:
+  push:
+    paths: ['practice-14/**', '.github/workflows/practice-14.yml']
+  pull_request:
+    paths: ['practice-14/**', '.github/workflows/practice-14.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: practice-14
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tip_tasks_test
+          POSTGRES_USER: tip_app
+          POSTGRES_PASSWORD: tip_password
+        options: >-
+          --health-cmd "pg_isready -U tip_app -d tip_tasks_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      DATABASE_URL: postgresql://tip_app:tip_password@127.0.0.1:5432/tip_tasks_test
+      POSTGRES_PASSWORD: tip_compose_ci
+      API_PORT: 15505
+      SMOKE_BASE_URL: http://127.0.0.1:15505
+      COMPOSE_PROJECT_NAME: tip-pr14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: practice-14/package-lock.json
+      - run: npm ci
+      - run: npm run release:check
+      - name: Build and verify Compose
+        run: |
+          set -o pipefail
+          mkdir -p ci-evidence
+          docker compose up --build --wait --wait-timeout 120 2>&1 | tee ci-evidence/build.txt
+          {
+            echo '$ docker ps --filter label=com.docker.compose.project=tip-pr14'
+            docker ps --filter label=com.docker.compose.project=tip-pr14
+            echo
+            echo '$ docker compose ps'
+            docker compose ps
+          } | tee ci-evidence/containers.txt
+          npm run smoke | tee ci-evidence/smoke.txt
+          {
+            echo '$ curl -fsSi http://127.0.0.1:15505/api/health'
+            curl -fsSi "$SMOKE_BASE_URL/api/health"
+            echo
+            echo
+            echo '$ docker compose logs --no-color --no-log-prefix api'
+            docker compose logs --no-color --no-log-prefix api
+          } | tee ci-evidence/health.txt
+      - name: Attach evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr14-compose-evidence
+          path: practice-14/ci-evidence/
+          if-no-files-found: ignore
+      - name: Stop Compose
+        if: always()
+        run: docker compose down --volumes
